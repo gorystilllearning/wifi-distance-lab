@@ -109,6 +109,8 @@ class Store:
         for r in self.records.values():
             grouped[r['device']].append(summarize(r))
         for device in ('macbook', 'esp32'):
+            if device == 'esp32' and not grouped.get(device):
+                continue  # no empty ESP32 CSV in a two-laptop session
             out = io.StringIO(newline='')
             writer = csv.DictWriter(out, fieldnames=COLUMNS, extrasaction='ignore')
             writer.writeheader()
@@ -138,11 +140,11 @@ class Store:
                 by_distance[r.get('distance_m')].append(r)
             for dist, trials in by_distance.items():
                 receiver_failures = [r for r in trials if r.get('report_status') == 'received' and r.get('status') in failures]
-                if len(receiver_failures) >= 2 and not any(r.get('status') == 'success' for r in trials):
+                if receiver_failures and not any(r.get('status') == 'success' for r in trials):
                     confirmed.append(dist)
             summaries[device] = {'last_success_distance_m': max(successes, default=None),
                                  'first_observed_failure_distance_m': min(failed, default=None),
                                  'first_confirmed_failure_distance_m': min(confirmed, default=None),
                                  'tests': len(rows),
-                                 'confirmation_rule': '>=2 receiver-confirmed failures and no success at that distance'}
+                                 'confirmation_rule': 'receiver-reported failure and no success at that distance; one session per distance'}
         atomic_json(self.directory / 'ringkasan.json', summaries)

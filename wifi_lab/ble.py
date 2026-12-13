@@ -10,7 +10,7 @@ def metrics(sent, received, size, duration):
                 duration_s=duration, packet_loss_pct=round(100*(sent-received)/sent,4) if sent else None,
                 throughput_mbps=round(size*8/duration/1e6,6) if duration>0 else None)
 
-async def ble(args, wifi_ready, ble_ready):
+async def ble(args, wifi_ready, ble_ready, stop):
     row={'rssi_source':'LOQ BLE scan (MacBook advertising; reverse direction)'}; sent=0
     try:
         from bleak import BleakClient, BleakScanner
@@ -25,9 +25,15 @@ async def ble(args, wifi_ready, ble_ready):
             row['rtt_ms']=round((time.perf_counter()-start)*1000,3)
             char=client.services.get_characteristic(DATA); limit=min(char.max_write_without_response_size, 244)-8
             if limit<1: raise RuntimeError('BLE MTU too small')
-            remaining=args.ble_bytes; ble_ready.set(); await asyncio.to_thread(wifi_ready.wait, 45); start=time.monotonic(); last_report=start
+            remaining=args.ble_bytes
+            ble_ready.set()
+            while not wifi_ready.is_set() and not stop.is_set():
+                await asyncio.sleep(.05)
+            if stop.is_set():
+                row['status']='cancelled'; return row
+            start=time.monotonic(); last_report=start
             print(f"BLE connected: {dev.name or dev.address}, RSSI {adv.rssi} dBm; transfer mulai", flush=True)
-            while remaining and time.monotonic()-start<args.timeout:
+            while remaining and not stop.is_set() and time.monotonic()-start<args.timeout:
                 size=min(limit,remaining)
                 await asyncio.wait_for(client.write_gatt_char(char,struct.pack('!II',token,sent)+bytes(size),response=False),timeout=5)
                 sent+=1; remaining-=size
@@ -35,17 +41,19 @@ async def ble(args, wifi_ready, ble_ready):
                     print(f"  BLE: {args.ble_bytes-remaining:,}/{args.ble_bytes:,} byte", flush=True)
                     last_report=time.monotonic()
                 await asyncio.sleep(args.ble_interval)
+            if stop.is_set():
+                row.update(status='cancelled', packets_sent=sent); return row
             await asyncio.sleep(1)
             result=await asyncio.wait_for(client.read_gatt_char(RESULT),timeout=5)
             t,n,b,ms=struct.unpack('!IIII',result)
             if t!=token: raise RuntimeError('Session mismatch')
             if n>sent or b>args.ble_bytes-remaining: raise RuntimeError('Invalid BLE receiver counters')
-            row.update(metrics(sent,n,b,ms/1000)); row['status']='success' if b==args.ble_bytes else ('no_data' if not n else 'partial')
+            row.update(metrics(sent,n,b,ms/1000)); row['status']='success' if b==args.ble_bytes else ('timeout' if remaining else ('no_data' if not n else 'partial'))
     except Exception as exc: row.update(status='measurement_error',error=str(exc),packets_sent=sent)
     finally: ble_ready.set()
     return row
 
 
-def measure(ready, wifi_ready, payload_bytes=10_000_000, timeout=1800, address=None):
+def measure(ready, wifi_ready, payload_bytes=10_000_000, timeout=1800, address=None, stop=None):
     args=SimpleNamespace(ble_address=address, ble_bytes=payload_bytes, timeout=timeout, ble_interval=.005)
-    return asyncio.run(ble(args,wifi_ready,ready))
+    return asyncio.run(ble(args,wifi_ready,ready,stop or threading.Event()))
