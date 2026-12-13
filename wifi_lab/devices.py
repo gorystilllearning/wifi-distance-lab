@@ -6,7 +6,7 @@ import subprocess
 
 
 TEXT_FIELDS = ('name', 'model', 'os', 'firmware', 'architecture', 'mac_address', 'ip_address', 'bssid')
-NUMBER_FIELDS = ('cpu_mhz', 'cpu_cores', 'flash_bytes', 'ram_bytes', 'heap_bytes', 'psram_bytes', 'rssi_dbm')
+NUMBER_FIELDS = ('cpu_cores', 'ram_bytes', 'rssi_dbm')
 
 
 def clean_device_info(value):

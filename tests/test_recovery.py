@@ -41,7 +41,7 @@ class RecoveryTests(unittest.TestCase):
             with a:
                 wire = Wire(a)
                 peer = controller.handshake(wire)
-                result = controller.run_trial(wire, peer, 1, 1, 3)
+                result = controller.run_trial(wire, peer, 1, 3)
             t.join(5)
             self.assertEqual(errors, [])
             self.assertEqual(result['rtt_attempts'], 1)
@@ -79,7 +79,7 @@ class RecoveryTests(unittest.TestCase):
             with a:
                 wire = Wire(a)
                 peer = controller.handshake(wire)
-                result = controller.run_trial(wire, peer, 1, 1, 3, rtt_count=3)
+                result = controller.run_trial(wire, peer, 1, 3, rtt_count=3)
             t.join(5)
             self.assertEqual(errors, [])
             self.assertEqual(result['status'], 'success')
@@ -115,7 +115,7 @@ class RecoveryTests(unittest.TestCase):
             with a:
                 wire = DropAckWire(a)
                 peer = controller.handshake(wire)
-                result = controller.run_trial(wire, peer, 1, 1, 3, rtt_count=1)
+                result = controller.run_trial(wire, peer, 1, 3, rtt_count=1)
             t.join(5)
             self.assertFalse(t.is_alive())
             self.assertEqual(result['status'], 'success')

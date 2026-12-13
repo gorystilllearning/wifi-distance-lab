@@ -64,7 +64,7 @@ def serve(wire, token, device, receiver_id, ssid, pending, read_rssi, once=False
         timeout = request.get('timeout_s')
         if request.get('target_bytes') != PAYLOAD_BYTES or not isinstance(timeout, (int, float)) or not 0 < timeout <= 600:
             raise ProtocolError('Invalid experiment configuration')
-        print(f'Uji {ident}: {request.get("distance_m")} m / ulang {request.get("repetition")}', flush=True)
+        print(f'Uji {ident}: {request.get("distance_m")} m', flush=True)
         result = None
         try:
             wire.send({'type': 'ready', 'test_id': ident})

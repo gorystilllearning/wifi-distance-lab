@@ -27,7 +27,11 @@ class FakeClient:
 
     async def write_gatt_char(self, char, data, response):
         if char == CTL:
-            self.token = struct.unpack('!BI', data)[1]
+            command, token = struct.unpack('!BI', data)
+            if command == 1:
+                self.token = token
+            elif command != 2 or token != self.token:
+                raise ValueError('Invalid RTT command/token')
         else:
             token, seq = struct.unpack('!II', data[:8])
             assert token == self.token
@@ -53,6 +57,23 @@ class BLETests(unittest.TestCase):
         self.assertAlmostEqual(result['packet_loss_pct'], 33.3333)
         self.assertEqual(result['bytes_received'], 24)
         self.assertEqual(result['status'], 'partial')
+        self.assertEqual(result['rtt_attempts'], 20)
+        self.assertEqual(result['rtt_replies'], 20)
+        self.assertEqual(len(result['rtt_samples']), 20)
+        self.assertGreaterEqual(result['transfer_end_monotonic_s'], result['transfer_start_monotonic_s'])
+
+    def test_small_write_size_rejects_impossible_duration_before_payload(self):
+        fake = SimpleNamespace(BleakScanner=FakeScanner, BleakClient=FakeClient)
+        ready = threading.Event()
+        args = SimpleNamespace(ble_address=None, ble_bytes=10_000_000, timeout=1800, ble_interval=.005)
+        with patch.dict(sys.modules, {'bleak': fake}):
+            result = asyncio.run(ble(args, threading.Event(), ready, threading.Event()))
+        self.assertTrue(ready.is_set())
+        self.assertEqual(result['status'], 'configuration_error')
+        self.assertEqual(result['write_size'], 20)
+        self.assertGreater(result['minimum_pacing_s'], 4166)
+        self.assertNotIn('packet_loss_pct', result)
+        self.assertNotIn('transfer_start_monotonic_s', result)
 
     def test_cancel_before_transfer(self):
         fake = SimpleNamespace(BleakScanner=FakeScanner, BleakClient=FakeClient)

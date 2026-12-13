@@ -16,23 +16,25 @@ class CliExportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             (root / 'session.json').write_text(json.dumps({'ssid': 'lab', 'token': 'a' * 32}))
-            peer = {'device': 'esp32', 'receiver_id': 'esp-test', 'ssid': 'lab'}
+            peer = {'device': 'macbook', 'receiver_id': 'mac-test', 'ssid': 'lab'}
             exports = []
             observations = []
             listener = MagicMock()
             listener.__enter__.return_value = listener
             listener.accept.return_value = (MagicMock(), ('192.168.137.2', 1234))
             if seeded:
-                Store(root).begin({'test_id': 'earlier', 'device': 'esp32', 'distance_m': 1})
+                Store(root).begin({'test_id': 'earlier', 'device': 'macbook', 'distance_m': 1})
             if fail_reconnect:
                 listener.accept.side_effect = [listener.accept.return_value, ConnectionError('offline')]
             if accept_error:
                 listener.accept.side_effect = accept_error
 
-            def trial(instance, wire, peer, distance, repetition, timeout_s, **kwargs):
+            def trial(instance, wire, peer, distance, timeout_s, **kwargs):
+                if kwargs.get('before_payload'):
+                    kwargs['before_payload']()
                 ident = f'trial-{len(instance.store.records)}'
-                instance.store.begin({'test_id': ident, 'device': 'esp32', 'receiver_id': 'esp-test',
-                                      'ssid': 'lab', 'distance_m': distance, 'repetition': repetition})
+                instance.store.begin({'test_id': ident, 'device': 'macbook', 'receiver_id': 'mac-test',
+                                      'ssid': 'lab', 'distance_m': distance, 'repetition': 1})
                 return instance.store.update(ident, {'status': status, 'controller_reason': reason})
 
             def render(directory):
@@ -48,7 +50,14 @@ class CliExportTests(unittest.TestCase):
                     raise action
                 return action
 
-            with patch('sys.argv', ['controller', '--resume', str(root), '--repetitions', '1']), \
+            def bluetooth(ready, wifi_ready, *args):
+                ready.set()
+                wifi_ready.wait(2)
+                return {'status': 'success'}
+
+            with patch('wifi_lab.experiment.ble.measure', side_effect=bluetooth), \
+                    patch('wifi_lab.experiment.icmp.probe', return_value={'status': 'success', 'packet_loss_pct': 0}), \
+                    patch('sys.argv', ['controller', '--resume', str(root)]), \
                     patch.object(controller.socket, 'socket', return_value=listener), \
                     patch.object(controller.Controller, 'handshake', return_value=peer), \
                     patch.object(controller.Controller, 'run_trial', new=trial), \

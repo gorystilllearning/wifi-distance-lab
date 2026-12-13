@@ -37,7 +37,12 @@ class Receiver: NSObject, CBPeripheralManagerDelegate {
         for r in requests {
             guard let d = r.value else { continue }
             if r.characteristic.uuid == ctlID {
-                if d.count == 5 && d.first == 1 { token = u32(d,1); seen.removeAll(); bytes=0; first=nil; last=0; snapshot=Data() }
+                guard d.count == 5 else { peripheral.respond(to:r, withResult:.invalidAttributeValueLength); continue }
+                if d.first == 1 {
+                    token = u32(d,1); seen.removeAll(); bytes=0; first=nil; last=0; snapshot=Data()
+                } else if d.first != 2 || token != u32(d,1) {
+                    peripheral.respond(to:r, withResult:.unlikelyError); continue
+                }
                 peripheral.respond(to:r, withResult:.success)
             } else if r.characteristic.uuid == dataID && d.count > 8 && token == u32(d,0) {
                 if seen.insert(u32(d,4)).inserted { let now = ProcessInfo.processInfo.systemUptime; if first == nil { first=now }; last=now; bytes += UInt64(d.count-8) }

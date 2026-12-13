@@ -1,4 +1,4 @@
-"""Windows coordinator. Uses only Python standard library."""
+"""Windows coordinator for one Wi-Fi/BLE trial per distance."""
 import argparse
 import math
 import re
@@ -71,7 +71,7 @@ class Controller:
         if (not isinstance(supplied_token, str) or not re.fullmatch(r'[0-9a-fA-F]{32}', supplied_token)
                 or hello.get('protocol') != 1 or not secrets.compare_digest(supplied_token, self.token)):
             raise ProtocolError('Authentication/protocol mismatch')
-        if hello.get('device') not in ('macbook', 'esp32') or hello.get('ssid') != self.ssid:
+        if hello.get('device') != 'macbook' or hello.get('ssid') != self.ssid:
             raise ProtocolError('Wrong device or SSID')
         receiver_id = hello.get('receiver_id', '')
         if not isinstance(receiver_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', receiver_id):
@@ -79,7 +79,7 @@ class Controller:
         pending = hello.get('pending_count', 0)
         if type(pending) is not int or not 0 <= pending <= 16:
             raise ProtocolError('Invalid pending count')
-        # A queued hello can outlive the ESP's welcome deadline while CLI waits for input.
+        # A queued hello can outlive the receiver's welcome deadline while CLI waits for input.
         if select.select([wire.sock], [], [], 0)[0] and not wire.sock.recv(1, socket.MSG_PEEK):
             raise EOFError('Receiver already closed queued connection; wait for a fresh connection')
         wire.send({'type': 'welcome', 'protocol': 1})
@@ -114,40 +114,37 @@ class Controller:
         for sample in changes['rssi_samples']:
             if sample.get('rssi_dbm') is not None and sample.get('ssid', frame.get('ssid')) != self.ssid:
                 raise ProtocolError('RSSI sample belongs to another SSID')
-            if peer['device'] == 'esp32':
-                sample.setdefault('ssid', frame['ssid'])
-                sample.setdefault('bssid', frame.get('bssid', ''))
-                sample.setdefault('source', 'Arduino WiFi.RSSI / ESP-IDF station API')
-                sample.setdefault('interface', 'STA')
         changes.update(report_status='received', bssid=str(frame.get('bssid', ''))[:100])
         # Persist JSON and CSV before ACK. Retrying a report replaces the same ID.
         return self.store.update(ident, changes)
 
-    def record_unreachable(self, peer, distance, repetition, timeout_s):
+    def record_unreachable(self, peer, distance, timeout_s):
         """Only connection failure is observed; receiver bytes remain unknown."""
         ident = uuid.uuid4().hex
         self.store.begin({'test_id': ident, 'session_id': self.store.directory.name,
                           'device': peer['device'], 'receiver_id': peer['receiver_id'],
                           'device_info': peer.get('device_info', {}),
-                          'ssid': self.ssid, 'distance_m': distance, 'repetition': repetition,
+                          'ssid': self.ssid, 'distance_m': distance, 'repetition': 1,
                           'timeout_s': timeout_s, 'status': 'connection_disconnected',
                           'report_status': 'not_available', 'bytes_sent_socket': 0,
                           'failure_reason': 'Could not establish target connection; no payload initiated'})
         return self.store.records[ident]
 
-    def run_trial(self, wire, peer, distance, repetition, timeout_s, rtt_count=20, progress=None, before_payload=None):
+    def run_trial(self, wire, peer, distance, timeout_s, rtt_count=20, progress=None, before_payload=None):
         ident = uuid.uuid4().hex
         self.store.begin({'test_id': ident, 'session_id': self.store.directory.name,
                           'device': peer['device'], 'receiver_id': peer['receiver_id'],
                           'device_info': peer.get('device_info', {}),
-                          'ssid': self.ssid, 'distance_m': distance, 'repetition': repetition,
+                          'ssid': self.ssid, 'distance_m': distance, 'repetition': 1,
                           'timeout_s': timeout_s})
         rtts = []
         sent = 0
         payload_started = False
+        transfer_start = None
+        transfer_end = None
         try:
             wire.send({'type': 'start', 'test_id': ident, 'target_bytes': PAYLOAD_BYTES,
-                       'timeout_s': timeout_s, 'distance_m': distance, 'repetition': repetition})
+                       'timeout_s': timeout_s, 'distance_m': distance, 'repetition': 1})
             expect(wire, 'ready', time.monotonic() + 5, test_id=ident)
             for seq in range(rtt_count):
                 started = time.perf_counter_ns()
@@ -181,6 +178,7 @@ class Controller:
             if before_payload:
                 before_payload()
             payload_started = True
+            transfer_start = time.monotonic()
             deadline = time.monotonic() + timeout_s
             chunk = b'\xa5' * 65536
             last_progress = 0.0
@@ -204,7 +202,10 @@ class Controller:
                     wire.sock.shutdown(socket.SHUT_WR)
                 except OSError:
                     pass
-            self.store.update(ident, {'bytes_sent_socket': sent, 'controller_reason': send_error})
+            transfer_end = time.monotonic()
+            self.store.update(ident, {'bytes_sent_socket': sent, 'controller_reason': send_error,
+                                      'wifi_transfer_start_monotonic_s': transfer_start,
+                                      'wifi_transfer_end_monotonic_s': transfer_end})
             # Receiver's deadline starts slightly earlier. Give its full deadline if
             # the sender failed early; allow an additional bounded report interval.
             report_deadline = max(time.monotonic(), deadline) + self.report_timeout
@@ -221,7 +222,9 @@ class Controller:
                 status = 'program_error'
             return self.store.update(ident, {'status': status, 'report_status': 'awaiting_recovery',
                                             'controller_reason': f'{type(exc).__name__}: {exc}',
-                                            'bytes_sent_socket': sent, 'rtt_samples': rtts})
+                                            'bytes_sent_socket': sent, 'rtt_samples': rtts,
+                                            'wifi_transfer_start_monotonic_s': transfer_start,
+                                            'wifi_transfer_end_monotonic_s': transfer_end or (time.monotonic() if transfer_start is not None else None)})
 
 
 def positive_float(value):
@@ -247,7 +250,7 @@ def refresh_plots(directory):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Eksperimen Windows hotspot -> Mac/ESP. Tidak perlu internet.')
+    parser = argparse.ArgumentParser(description='Eksperimen Windows hotspot -> MacBook + BLE. Tidak perlu internet.')
     parser.add_argument('--bind', default='192.168.137.1', help='IP adaptor hotspot Windows, bukan IP internet')
     parser.add_argument('--port', type=int, default=PORT)
     parser.add_argument('--ssid', help='Nama hotspot Windows persis')
@@ -255,7 +258,6 @@ def main():
     parser.add_argument('--rtt-timeout', type=positive_float, default=1)
     parser.add_argument('--report-timeout', type=positive_float, default=10)
     parser.add_argument('--connect-timeout', type=positive_float, default=15)
-    parser.add_argument('--repetitions', type=int, choices=[1], default=1)
     parser.add_argument('--ble-bytes', type=int, default=10_000_000)
     parser.add_argument('--ble-address', help='Alamat Bluetooth Mac jika ada lebih dari satu receiver')
     parser.add_argument('--ble-timeout', type=int, default=1800)
@@ -331,18 +333,13 @@ def main():
                             except ValueError:
                                 print('Jarak harus bilangan bulat >=1.')
                                 continue
-                            previous = [r.get('repetition', 0) for r in store.records.values()
+                            previous = [r for r in store.records.values()
                                         if r['device'] == peer['device'] and r.get('distance_m') == failed_distance]
                             if previous:
                                 print('Jarak sudah tercatat.'); continue
-                            lost = controller.record_unreachable(peer, failed_distance, 1, args.timeout)
-                            if peer['device'] == 'macbook':
-                                from .ble import measure
-                                import threading
-                                ready, wifi_ready = threading.Event(), threading.Event()
-                                wifi_ready.set()
-                                from .icmp import probe
-                                store.update(lost['test_id'], {'ble': measure(ready, wifi_ready, args.ble_bytes, args.ble_timeout, args.ble_address), 'wifi_icmp': probe(peer.get('device_info', {}).get('ip_address', ''))})
+                            lost = controller.record_unreachable(peer, failed_distance, args.timeout)
+                            from .experiment import measure_disconnected
+                            measure_disconnected(store, lost, peer, args)
                             print(f'Gagal koneksi dicatat: {lost["test_id"]}; byte/RSSI/throughput tidak diketahui.')
                         continue
                 text = input('\nJarak meter bulat >=1; p=ekspor grafik; r=hubungkan ulang/ganti target; q=keluar: ').strip().lower()
@@ -362,58 +359,39 @@ def main():
                 except ValueError:
                     print('Jarak harus bilangan bulat >=1, diukur secara fisik.')
                     continue
-                previous = [r.get('repetition', 0) for r in store.records.values()
+                previous = [r for r in store.records.values()
                             if r['device'] == peer['device'] and r.get('distance_m') == distance]
                 if previous:
                     print('Jarak ini sudah tercatat; satu sesi per meter.')
                     continue
-                for repetition in (1,):
-                    print(f'\n{peer["device"]}: {distance} m; Wi-Fi dan BLE...')
-                    if peer['device'] == 'macbook':
-                        from .ble import measure
-                        from .icmp import probe
-                        from concurrent.futures import ThreadPoolExecutor
-                        import threading
-                        ready, wifi_ready, stop = threading.Event(), threading.Event(), threading.Event()
-                        with ThreadPoolExecutor(max_workers=2) as pool:
-                            future = pool.submit(measure, ready, wifi_ready, args.ble_bytes, args.ble_timeout, args.ble_address, stop)
-                            try:
-                                print("Mencari receiver Bluetooth...", flush=True)
-                                ready.wait(45)
-                                icmp_future = pool.submit(probe, peer.get('device_info', {}).get('ip_address', ''))
-                                try:
-                                    r = controller.run_trial(wire, peer, distance, repetition, args.timeout,
-                                                             progress=lambda n: print(f'  Wi-Fi: {n:,}/{PAYLOAD_BYTES:,} byte', flush=True),
-                                                             before_payload=wifi_ready.set)
-                                finally:
-                                    wifi_ready.set()
-                                print('Menunggu hasil BLE... (Ctrl+C untuk berhenti)', flush=True)
-                                r = store.update(r['test_id'], {'wifi_icmp': icmp_future.result()})
-                                ble_result = future.result()
-                                r = store.update(r['test_id'], {'ble': ble_result})
-                            except KeyboardInterrupt:
-                                stop.set()
-                                wifi_ready.set()
-                                raise
-                        print('BLE:', ble_result)
-                    else:
-                        r = controller.run_trial(wire, peer, distance, repetition, args.timeout)
-                    def show(value, unit):
-                        return 'tidak tersedia' if value is None else f'{value:.3f} {unit}'
-                    print(f'ID: {r["test_id"]}\nStatus: {r["status"]}; laporan: {r["report_status"]}')
-                    print(f'Byte diterima: {r.get("bytes_received")} / {PAYLOAD_BYTES}')
-                    print(f'RSSI: {show(r.get("rssi_mean_dbm"), "dBm")} ({r.get("rssi_samples_count", 0)} sampel)')
-                    print(f'Throughput: {show(r.get("throughput_mbps"), "Mbps")}; RTT: {show(r.get("rtt_mean_ms"), "ms")}; Packet loss: {show(r.get("wifi_packet_loss_pct") if isinstance(r.get("wifi_packet_loss_pct"), (int, float)) else None, "%")}')
-                    if r.get('failure_reason') or r.get('controller_reason'):
-                        print(r.get('failure_reason') or r.get('controller_reason'))
-                    if (r['status'] in ('timeout', 'report_timeout') or
-                            r.get('controller_reason', '').startswith('TimeoutError:')):
-                        refresh_plots(directory)
-                    if r['status'] != 'success':
-                        print('Hasil gagal tetap disimpan. Sambungkan ulang untuk jarak berikutnya.')
-                        conn.close()
-                        conn = None
-                        break
+                print(f'\nMacBook: {distance} m; Wi-Fi dan BLE...')
+                from .experiment import run_dual_trial
+                r = run_dual_trial(controller, wire, peer, distance, args)
+                def show(value, unit):
+                    return 'tidak tersedia' if value is None else f'{value:.3f} {unit}'
+                print(f'ID: {r["test_id"]}\nStatus: {r["status"]}; laporan: {r["report_status"]}')
+                print(f'Byte diterima: {r.get("bytes_received")} / {PAYLOAD_BYTES}')
+                print(f'RSSI: {show(r.get("rssi_mean_dbm"), "dBm")} ({r.get("rssi_samples_count", 0)} sampel)')
+                print(f'Throughput: {show(r.get("throughput_mbps"), "Mbps")}; RTT: {show(r.get("rtt_mean_ms"), "ms")}; Packet loss: {show(r.get("wifi_packet_loss_pct") if isinstance(r.get("wifi_packet_loss_pct"), (int, float)) else None, "%")}')
+                bluetooth = r.get('ble', {})
+                print(f'BLE: {bluetooth.get("status", "tidak tersedia")}; '
+                      f'RSSI: {show(bluetooth.get("rssi_dbm"), "dBm")}; '
+                      f'Throughput: {show(bluetooth.get("throughput_mbps"), "Mbps")}; '
+                      f'RTT: {show(bluetooth.get("rtt_ms"), "ms")}; '
+                      f'Packet loss: {show(bluetooth.get("packet_loss_pct"), "%")}')
+                print(f'Tumpang tindih pengiriman: {r.get("concurrency_status", "unavailable")} '
+                      f'({show(r.get("transfer_overlap_s"), "detik")})')
+                if bluetooth.get('error'):
+                    print(bluetooth['error'])
+                if r.get('failure_reason') or r.get('controller_reason'):
+                    print(r.get('failure_reason') or r.get('controller_reason'))
+                if (r['status'] in ('timeout', 'report_timeout') or
+                        r.get('controller_reason', '').startswith('TimeoutError:')):
+                    refresh_plots(directory)
+                if r['status'] != 'success':
+                    print('Hasil gagal tetap disimpan. Sambungkan ulang untuk jarak berikutnya.')
+                    conn.close()
+                    conn = None
         except (KeyboardInterrupt, EOFError):
             print('\nBerhenti. Hasil yang sudah dicatat tetap tersedia.')
         finally:

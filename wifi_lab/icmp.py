@@ -55,7 +55,8 @@ def summarize(probes):
 
 def probe(target):
     try:
-        result = summarize(measure(target, count=20, timeout_ms=1000, interval_ms=100))
+        probes = measure(target, count=20, timeout_ms=1000, interval_ms=100)
+        result = {**summarize(probes), 'probes': probes}
         return result
     except Exception as exc:
         return {'packet_loss_pct': None, 'status': 'measurement_error', 'error': str(exc)}

@@ -108,12 +108,12 @@ class StorageTests(unittest.TestCase):
     def test_atomic_upsert_and_reopen(self):
         with tempfile.TemporaryDirectory() as d:
             s = Store(Path(d))
-            s.begin({'test_id': 'abc', 'device': 'esp32', 'distance_m': 1, 'repetition': 1})
+            s.begin({'test_id': 'abc', 'device': 'macbook', 'distance_m': 1, 'repetition': 1})
             s.update('abc', {'bytes_received': 3, 'duration_s': 1, 'status': 'timeout'})
             s.update('abc', {'bytes_received': 3, 'duration_s': 1, 'status': 'timeout'})
             s = Store(Path(d))
             self.assertEqual(s.records['abc']['bytes_received'], 3)
-            with (Path(d) / 'esp32_pengujian.csv').open() as f:
+            with (Path(d) / 'macbook_pengujian.csv').open() as f:
                 rows = list(csv.DictReader(f))
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]['bytes_received'], '3')
@@ -121,13 +121,13 @@ class StorageTests(unittest.TestCase):
     def test_path_traversal_id_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaises(ValueError):
-                Store(Path(d)).begin({'test_id': '../escape', 'device': 'esp32'})
+                Store(Path(d)).begin({'test_id': '../escape', 'device': 'macbook'})
 
     def test_csv_untrusted_text_cannot_be_excel_formula(self):
         with tempfile.TemporaryDirectory() as d:
             store = Store(Path(d))
-            store.begin({'test_id': 'abc', 'device': 'esp32', 'failure_reason': '=1+1'})
-            with (Path(d) / 'esp32_pengujian.csv').open() as f:
+            store.begin({'test_id': 'abc', 'device': 'macbook', 'failure_reason': '=1+1'})
+            with (Path(d) / 'macbook_pengujian.csv').open() as f:
                 row = list(csv.DictReader(f))[0]
             self.assertEqual(row['failure_reason'], "'=1+1")
 
@@ -137,7 +137,7 @@ class StorageTests(unittest.TestCase):
             for ident, dist, status in [('a', 1, 'success'), ('b', 2, 'timeout'), ('c', 2, 'success')]:
                 s.begin({'test_id': ident, 'device': 'macbook', 'distance_m': dist,
                          'repetition': 1, 'status': status})
-            summary = json.loads((Path(d) / 'ringkasan.json').read_text())['macbook']
+            summary = json.loads((Path(d) / 'ringkasan.json').read_text())['wifi']
             self.assertEqual(summary['last_success_distance_m'], 2)
             self.assertEqual(summary['first_observed_failure_distance_m'], 2)
             self.assertIsNone(summary['first_confirmed_failure_distance_m'])

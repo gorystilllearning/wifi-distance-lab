@@ -20,7 +20,7 @@ class SessionTests(unittest.TestCase):
             listener.listen(1)
             with socket.create_connection(listener.getsockname()) as right:
                 Wire(right).send({'type': 'hello', 'protocol': 1, 'token': 'a' * 32,
-                                  'device': 'esp32', 'receiver_id': 'stale-test',
+                                  'device': 'macbook', 'receiver_id': 'stale-test',
                                   'ssid': 'lab', 'pending_count': 0})
                 right.shutdown(socket.SHUT_WR)
             left, _ = listener.accept()
@@ -54,7 +54,7 @@ class SessionTests(unittest.TestCase):
             with conn:
                 wire = Wire(conn)
                 peer = controller.handshake(wire)
-                r = controller.run_trial(wire, peer, 1, 1, 5, rtt_count=3)
+                r = controller.run_trial(wire, peer, 1, 5, rtt_count=3)
             thread.join(5)
             listener.close()
             self.assertFalse(thread.is_alive())
@@ -70,14 +70,14 @@ class SessionTests(unittest.TestCase):
     def test_recovered_result_updates_existing_id(self):
         with tempfile.TemporaryDirectory() as d:
             store = Store(Path(d))
-            store.begin({'test_id': 'recover', 'device': 'esp32', 'receiver_id': 'esp-test',
+            store.begin({'test_id': 'recover', 'device': 'macbook', 'receiver_id': 'mac-test',
                          'ssid': 'lab', 'distance_m': 1, 'repetition': 1, 'timeout_s': 60})
             controller = Controller(store, 'a' * 32, 'lab')
-            frame = {'type': 'result', 'test_id': 'recover', 'device': 'esp32', 'receiver_id': 'esp-test',
+            frame = {'type': 'result', 'test_id': 'recover', 'device': 'macbook', 'receiver_id': 'mac-test',
                      'ssid': 'lab', 'bssid': 'aa', 'result': {'bytes_received': 25, 'duration_s': 1,
                      'status': 'timeout', 'transfer_complete': False, 'rssi_samples': [], 'rssi_reason': 'unavailable'}}
-            controller.accept_result(frame, {'device': 'esp32', 'receiver_id': 'esp-test'})
-            controller.accept_result(frame, {'device': 'esp32', 'receiver_id': 'esp-test'})
+            controller.accept_result(frame, {'device': 'macbook', 'receiver_id': 'mac-test'})
+            controller.accept_result(frame, {'device': 'macbook', 'receiver_id': 'mac-test'})
             self.assertEqual(len(store.records), 1)
             self.assertEqual(store.records['recover']['report_status'], 'received')
             self.assertEqual(store.records['recover']['bytes_received'], 25)
@@ -96,13 +96,13 @@ class SessionTests(unittest.TestCase):
     def test_foreign_receiver_cannot_overwrite_existing_trial(self):
         with tempfile.TemporaryDirectory() as d:
             store = Store(Path(d))
-            store.begin({'test_id': 'abc', 'device': 'esp32', 'receiver_id': 'esp-original',
+            store.begin({'test_id': 'abc', 'device': 'macbook', 'receiver_id': 'mac-original',
                          'ssid': 'lab', 'distance_m': 1})
             controller = Controller(store, 'a' * 32, 'lab')
-            report = {'type': 'result', 'test_id': 'abc', 'device': 'esp32',
-                      'receiver_id': 'esp-foreign', 'ssid': 'lab'}
+            report = {'type': 'result', 'test_id': 'abc', 'device': 'macbook',
+                      'receiver_id': 'mac-foreign', 'ssid': 'lab'}
             with self.assertRaises(ProtocolError):
-                controller.accept_result(report, {'device': 'esp32', 'receiver_id': 'esp-foreign'})
+                controller.accept_result(report, {'device': 'macbook', 'receiver_id': 'mac-foreign'})
             self.assertEqual(store.records['abc']['status'], 'pending')
 
     def test_pending_queue_survives_restart(self):
@@ -122,10 +122,10 @@ class SessionTests(unittest.TestCase):
                         conn, _ = listener.accept()
                         with conn:
                             Wire(client).send({'type': 'hello', 'protocol': 1, 'token': token,
-                                               'device': 'esp32', 'receiver_id': 'esp-test',
+                                               'device': 'macbook', 'receiver_id': 'mac-test',
                                                'ssid': 'lab', 'pending_count': 0})
                             if token == 'a' * 32:
-                                self.assertEqual(controller.handshake(Wire(conn))['device'], 'esp32')
+                                self.assertEqual(controller.handshake(Wire(conn))['device'], 'macbook')
                             else:
                                 with self.assertRaises(ProtocolError):
                                     controller.handshake(Wire(conn))
@@ -134,7 +134,7 @@ class SessionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             store = Store(Path(d))
             controller = Controller(store, 'a' * 32, 'lab')
-            r = controller.record_unreachable({'device': 'esp32', 'receiver_id': 'esp-test'}, 12, 2, 60)
+            r = controller.record_unreachable({'device': 'macbook', 'receiver_id': 'mac-test'}, 12, 60)
             self.assertEqual(r['distance_m'], 12)
             self.assertEqual(r['status'], 'connection_disconnected')
             self.assertIsNone(r['bytes_received'])
