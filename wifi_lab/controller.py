@@ -374,21 +374,27 @@ def main():
                         from .icmp import probe
                         from concurrent.futures import ThreadPoolExecutor
                         import threading
-                        ready, wifi_ready = threading.Event(), threading.Event()
+                        ready, wifi_ready, stop = threading.Event(), threading.Event(), threading.Event()
                         with ThreadPoolExecutor(max_workers=2) as pool:
-                            future = pool.submit(measure, ready, wifi_ready, args.ble_bytes, args.ble_timeout, args.ble_address)
-                            print("Mencari receiver Bluetooth...", flush=True)
-                            ready.wait(45)
-                            icmp_future = pool.submit(probe, peer.get('device_info', {}).get('ip_address', ''))
+                            future = pool.submit(measure, ready, wifi_ready, args.ble_bytes, args.ble_timeout, args.ble_address, stop)
                             try:
-                                r = controller.run_trial(wire, peer, distance, repetition, args.timeout,
-                                                         progress=lambda n: print(f'  Wi-Fi: {n:,}/{PAYLOAD_BYTES:,} byte', flush=True),
-                                                         before_payload=wifi_ready.set)
-                            finally:
+                                print("Mencari receiver Bluetooth...", flush=True)
+                                ready.wait(45)
+                                icmp_future = pool.submit(probe, peer.get('device_info', {}).get('ip_address', ''))
+                                try:
+                                    r = controller.run_trial(wire, peer, distance, repetition, args.timeout,
+                                                             progress=lambda n: print(f'  Wi-Fi: {n:,}/{PAYLOAD_BYTES:,} byte', flush=True),
+                                                             before_payload=wifi_ready.set)
+                                finally:
+                                    wifi_ready.set()
+                                print('Menunggu hasil BLE... (Ctrl+C untuk berhenti)', flush=True)
+                                r = store.update(r['test_id'], {'wifi_icmp': icmp_future.result()})
+                                ble_result = future.result()
+                                r = store.update(r['test_id'], {'ble': ble_result})
+                            except KeyboardInterrupt:
+                                stop.set()
                                 wifi_ready.set()
-                            print('Menunggu hasil BLE...')
-                            ble_result = future.result()
-                        r = store.update(r['test_id'], {'ble': ble_result, 'wifi_icmp': icmp_future.result()})
+                                raise
                         print('BLE:', ble_result)
                     else:
                         r = controller.run_trial(wire, peer, distance, repetition, args.timeout)
@@ -397,7 +403,7 @@ def main():
                     print(f'ID: {r["test_id"]}\nStatus: {r["status"]}; laporan: {r["report_status"]}')
                     print(f'Byte diterima: {r.get("bytes_received")} / {PAYLOAD_BYTES}')
                     print(f'RSSI: {show(r.get("rssi_mean_dbm"), "dBm")} ({r.get("rssi_samples_count", 0)} sampel)')
-                    print(f'Throughput: {show(r.get("throughput_mbps"), "Mbps")}; RTT: {show(r.get("rtt_mean_ms"), "ms")}')
+                    print(f'Throughput: {show(r.get("throughput_mbps"), "Mbps")}; RTT: {show(r.get("rtt_mean_ms"), "ms")}; Packet loss: {show(r.get("wifi_packet_loss_pct") if isinstance(r.get("wifi_packet_loss_pct"), (int, float)) else None, "%")}')
                     if r.get('failure_reason') or r.get('controller_reason'):
                         print(r.get('failure_reason') or r.get('controller_reason'))
                     if (r['status'] in ('timeout', 'report_timeout') or

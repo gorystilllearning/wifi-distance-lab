@@ -8,6 +8,12 @@ import tempfile
 from pathlib import Path
 
 DEVICES = {'macbook': ('MacBook', '#2563eb'), 'esp32': ('ESP32-S3', '#c2410c')}
+DUAL_METRICS = {
+    'rssi': ('rssi_mean_dbm', 'ble_rssi_dbm', 'RSSI (dBm)'),
+    'throughput': ('throughput_mbps', 'ble_throughput_mbps', 'Throughput (Mbps)'),
+    'rtt': ('rtt_mean_ms', 'ble_rtt_ms', 'Delay RTT (ms)'),
+    'packet_loss': ('wifi_packet_loss_pct', 'ble_packet_loss_pct', 'Packet loss (%)'),
+}
 METRICS = {
     'rssi_mean_dbm': ('jarak_rssi.png', 'Jarak vs RSSI', 'RSSI rata-rata per uji (dBm)'),
     'throughput_mbps': ('jarak_throughput.png', 'Jarak vs throughput', 'Throughput payload aplikasi (Mbps)'),
@@ -22,8 +28,10 @@ def metric_number(value, metric):
         return None
     if not math.isfinite(number):
         return None
-    if metric == 'rssi_mean_dbm':
+    if metric in ('rssi_mean_dbm', 'ble_rssi_dbm'):
         return number if -127 <= number < 0 else None
+    if metric.endswith("packet_loss_pct"):
+        return number if 0 <= number <= 100 else None
     return number if number >= 0 else None
 
 
@@ -85,11 +93,56 @@ def build_series(rows, metric, device):
             'raw': raw, 'failed': failed, 'failed_without_value': sorted(missing)}
 
 
+def plot_dual_session(directory, rows):
+    """One measurement per distance for each link; never average across trials."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from matplotlib.ticker import MaxNLocator
+    rows = sorted((r for r in rows if r['device'] == 'macbook' and r.get('status') != 'pending'),
+                  key=lambda r: r['distance_m'])
+    if not rows:
+        return []
+    output = Path(directory) / 'grafik'
+    output.mkdir(exist_ok=True)
+    images = []
+    for name, (wifi_key, ble_key, label) in DUAL_METRICS.items():
+        fig = Figure(figsize=(11, 6.5), layout='constrained', facecolor='white')
+        FigureCanvasAgg(fig)
+        ax = fig.subplots()
+        for key, color, marker in [(wifi_key, '#2563eb', 'o'), (ble_key, '#c2410c', 's')]:
+            x = [r['distance_m'] for r in rows]
+            values = [metric_number(r.get(key), key) for r in rows]
+            y = [v if v is not None else math.nan for v in values]
+            ax.plot(x, y, marker=marker, color=color, linewidth=1.5)
+            missing = [d for d, v in zip(x, values) if v is None]
+            if missing:
+                ax.scatter(missing, [1.02]*len(missing), color=color, marker='x',
+                           transform=ax.get_xaxis_transform(), clip_on=False)
+        ax.set_title('Jarak vs ' + label, pad=24)
+        ax.set_xlabel('Jarak (m)'); ax.set_ylabel(label)
+        ax.xaxis.set_major_locator(MaxNLocator(integer=True)); ax.grid(alpha=.22)
+        if name == 'packet_loss': ax.set_ylim(0, 100)
+        elif name != 'rssi': ax.set_ylim(bottom=0)
+        fig.supxlabel('Biru (lingkaran) = Wi-Fi; jingga (kotak) = Bluetooth BLE. X di tepi = nilai tidak tersedia.\n'
+                      'Satu sesi per jarak. RSSI BLE berasal dari iklan Mac; loss Wi-Fi = ICMP, BLE = paket GATT.', fontsize=9)
+        filename = f'jarak_{name}.png'
+        destination = output / filename
+        fd, temporary = tempfile.mkstemp(prefix=filename+'-', suffix='.tmp', dir=output); os.close(fd)
+        try:
+            fig.savefig(temporary, format='png', dpi=160)
+            os.replace(temporary, destination); images.append(destination)
+        finally:
+            fig.clear(); Path(temporary).unlink(missing_ok=True)
+    return images
+
+
 def plot_session(directory):
     directory = Path(directory)
     rows = load_rows(directory)
     if not any(r.get('status') != 'pending' for r in rows):
         return []
+    if any(r.get('ble_status') or r.get('wifi_packet_loss_status') for r in rows if r.get('device') == 'macbook'):
+        return plot_dual_session(directory, rows)
     # Lazy imports keep measurements working without this optional dependency.
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
@@ -158,7 +211,7 @@ def plot_session(directory):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Buat ulang 3 grafik PNG dari CSV sesi tanpa mengulang eksperimen.')
+    parser = argparse.ArgumentParser(description='Buat ulang grafik PNG dari CSV sesi tanpa mengulang eksperimen.')
     parser.add_argument('session', type=Path, help='Folder hasil sesi yang berisi CSV pengujian')
     args = parser.parse_args()
     try:
