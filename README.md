@@ -1,3 +1,15 @@
+# Update Wi-Fi + Bluetooth BLE (Lenovo LOQ dan MacBook M4)
+
+**Cara pakai tetap sama:** sekali jalankan `setup.bat` di Windows (perlu internet untuk memasang Bleak), aktifkan hotspot 2,4 GHz dan Bluetooth, lalu `mulai.bat`. Di MacBook, hubungkan ke hotspot, buka `macos/jalankan.command` dan masukkan SSID, IP hotspot, dan token sesi. Helper yang sama menampilkan RSSI Wi-Fi dan mengiklankan layanan BLE; izinkan Bluetooth dan Location Services. Build dilakukan di folder sementara agar code signing tidak gagal karena metadata Finder.
+
+Masukkan jarak satu kali per meter. Kedua transfer berjalan paralel dengan ukuran default 10 MB masing-masing. BLE mungkin lama; timeout default 1800 detik. Pilot singkat dapat menggunakan `mulai.bat --ble-bytes 100000` (gunakan sesi pilot terpisah). Jangan pindahkan perangkat hingga hasil kedua link selesai. Jika Wi-Fi gagal, gunakan `f <jarak>` setelah timeout koneksi untuk mencatat kegagalan dan tetap menguji BLE.
+
+File `hasil/<sesi>/macbook_pengujian.csv` berisi Wi-Fi dan BLE dalam satu baris per jarak. Kolom baru: `wifi_packet_loss_pct` (20 ICMP echo Windows ke IP Mac, kehilangan respons bolak-balik; bila ICMP diblokir/hasil tidak diketahui, periksa status), `ble_packet_loss_pct` (paket GATT write tanpa respons yang diserahkan API dikurangi paket unik diterima), `ble_rssi_dbm` (iklan Mac yang diterima LOQ, arah terbalik dari payload), `ble_throughput_mbps` (payload unik diterima per durasi penerimaan), `ble_rtt_ms` (GATT write dengan respons). RSSI Wi-Fi tetap dibaca dari CoreWLAN Mac. TCP mengirim ulang data sehingga ICMP loss tidak mengukur kehilangan frame TCP. Semua metrik BLE adalah level aplikasi. Tidak ada tiga repetisi; rata-rata sampel Wi-Fi dalam satu pengujian tetap tersedia. Data gagal tidak diganti dengan angka buatan. Grafik lama tetap kompatibel dengan data Wi-Fi.
+
+Bagian di bawah adalah dokumentasi versi lama (abaikan petunjuk tiga repetisi dan instalasi tanpa paket pip).
+
+---
+
 # Wi-Fi Distance Lab
 
 Program eksperimen jarak **Windows → MacBook Air M4 (macOS Tahoe)** dan
