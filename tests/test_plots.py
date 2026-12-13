@@ -133,6 +133,20 @@ class PlotRenderTests(unittest.TestCase):
                 self.assertGreater(path.stat().st_size, 10000)
             self.assertEqual((root / 'esp32_pengujian.csv').read_bytes(), before)
 
+    def test_dual_session_renders_all_four_metrics(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            path = write_fixture(root, 'macbook', [{
+                'rssi_mean_dbm': -50, 'throughput_mbps': 10, 'rtt_mean_ms': 5,
+                'wifi_packet_loss_pct': 0, 'wifi_packet_loss_status': 'success',
+                'ble_rssi_dbm': -62, 'ble_throughput_mbps': .1, 'ble_rtt_ms': 18,
+                'ble_packet_loss_pct': 5, 'ble_status': 'partial',
+            }])
+            before = path.read_bytes()
+            self.assertEqual({p.name for p in plot_session(root)}, {
+                'jarak_rssi.png', 'jarak_throughput.png', 'jarak_rtt.png', 'jarak_packet_loss.png'})
+            self.assertEqual(path.read_bytes(), before)
+
     def test_only_missing_failed_metrics_can_render_without_making_zero_values(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
