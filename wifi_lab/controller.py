@@ -135,7 +135,7 @@ class Controller:
                           'failure_reason': 'Could not establish target connection; no payload initiated'})
         return self.store.records[ident]
 
-    def run_trial(self, wire, peer, distance, repetition, timeout_s, rtt_count=20, progress=None):
+    def run_trial(self, wire, peer, distance, repetition, timeout_s, rtt_count=20, progress=None, before_payload=None):
         ident = uuid.uuid4().hex
         self.store.begin({'test_id': ident, 'session_id': self.store.directory.name,
                           'device': peer['device'], 'receiver_id': peer['receiver_id'],
@@ -178,6 +178,8 @@ class Controller:
                     break
                 if ready.get('type') != 'pong' or ready.get('test_id') != ident:
                     raise ProtocolError('Expected payload_ready')
+            if before_payload:
+                before_payload()
             payload_started = True
             deadline = time.monotonic() + timeout_s
             chunk = b'\xa5' * 65536
@@ -255,6 +257,7 @@ def main():
     parser.add_argument('--connect-timeout', type=positive_float, default=15)
     parser.add_argument('--repetitions', type=int, choices=[1], default=1)
     parser.add_argument('--ble-bytes', type=int, default=10_000_000)
+    parser.add_argument('--ble-address', help='Alamat Bluetooth Mac jika ada lebih dari satu receiver')
     parser.add_argument('--ble-timeout', type=int, default=1800)
     parser.add_argument('--resume', type=Path, help='Folder hasil sesi lama untuk sinkronisasi laporan tertunda')
     args = parser.parse_args()
@@ -339,7 +342,7 @@ def main():
                                 ready, wifi_ready = threading.Event(), threading.Event()
                                 wifi_ready.set()
                                 from .icmp import probe
-                                store.update(lost['test_id'], {'ble': measure(ready, wifi_ready, args.ble_bytes, args.ble_timeout), 'wifi_icmp': probe(peer.get('device_info', {}).get('ip_address', ''))})
+                                store.update(lost['test_id'], {'ble': measure(ready, wifi_ready, args.ble_bytes, args.ble_timeout, args.ble_address), 'wifi_icmp': probe(peer.get('device_info', {}).get('ip_address', ''))})
                             print(f'Gagal koneksi dicatat: {lost["test_id"]}; byte/RSSI/throughput tidak diketahui.')
                         continue
                 text = input('\nJarak meter bulat >=1; p=ekspor grafik; r=hubungkan ulang/ganti target; q=keluar: ').strip().lower()
@@ -373,12 +376,16 @@ def main():
                         import threading
                         ready, wifi_ready = threading.Event(), threading.Event()
                         with ThreadPoolExecutor(max_workers=2) as pool:
-                            future = pool.submit(measure, ready, wifi_ready, args.ble_bytes, args.ble_timeout)
+                            future = pool.submit(measure, ready, wifi_ready, args.ble_bytes, args.ble_timeout, args.ble_address)
+                            print("Mencari receiver Bluetooth...", flush=True)
                             ready.wait(45)
-                            wifi_ready.set()
                             icmp_future = pool.submit(probe, peer.get('device_info', {}).get('ip_address', ''))
-                            r = controller.run_trial(wire, peer, distance, repetition, args.timeout,
-                                                     progress=lambda n: print(f'  Wi-Fi: {n:,}/{PAYLOAD_BYTES:,} byte'))
+                            try:
+                                r = controller.run_trial(wire, peer, distance, repetition, args.timeout,
+                                                         progress=lambda n: print(f'  Wi-Fi: {n:,}/{PAYLOAD_BYTES:,} byte', flush=True),
+                                                         before_payload=wifi_ready.set)
+                            finally:
+                                wifi_ready.set()
                             print('Menunggu hasil BLE...')
                             ble_result = future.result()
                         r = store.update(r['test_id'], {'ble': ble_result, 'wifi_icmp': icmp_future.result()})

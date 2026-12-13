@@ -1,6 +1,7 @@
 """macOS receiver; does not fabricate RSSI when native access is unavailable."""
 import argparse
 import getpass
+import ipaddress
 import json
 import re
 import socket
@@ -128,15 +129,45 @@ class NativeRSSI:
         return value
 
 
+def parse_endpoint(value, port=None):
+    """Accept a literal hotspot IPv4 or IPv4:port, never pass a port as DNS."""
+    value = value.strip()
+    host, separator, embedded = value.partition(':')
+    try:
+        host = str(ipaddress.IPv4Address(host))
+    except ValueError as exc:
+        raise ValueError('Gunakan IPv4 hotspot, contoh 192.168.137.1:8765') from exc
+    if separator:
+        if not embedded.isascii() or not embedded.isdecimal():
+            raise ValueError('Port wajib angka 1–65535')
+        embedded_port = int(embedded)
+        if port is not None and port != embedded_port:
+            raise ValueError('Port pada IP:port berbeda dari --port')
+        port = embedded_port
+    port = PORT if port is None else port
+    if not 1 <= port <= 65535:
+        raise ValueError('Port wajib angka 1–65535')
+    return host, port
+
+
 def main():
     p = argparse.ArgumentParser(description='MacBook receiver for Windows Wi-Fi experiment')
     p.add_argument('--server', default='192.168.137.1')
-    p.add_argument('--port', type=int, default=PORT)
+    p.add_argument('--port', type=int, default=None)
     p.add_argument('--ssid', required=True, help='Expected Windows hotspot SSID')
     p.add_argument('--rssi-file', type=Path, default=Path('macos/build/rssi.json'))
     p.add_argument('--pending-dir', type=Path, default=Path('pending/macbook'))
     args = p.parse_args()
-    token = getpass.getpass('Token sesi dari Windows: ').strip()
+    try:
+        args.server, args.port = parse_endpoint(args.server, args.port)
+    except ValueError as exc:
+        p.error(str(exc))
+    print(f'Target LOQ: {args.server}:{args.port}', flush=True)
+    while True:
+        token = getpass.getpass('Token sesi dari Windows (32 karakter; input tidak terlihat): ').strip().lower()
+        if re.fullmatch(r'[0-9a-fA-F]{32}', token):
+            break
+        print('Token tidak valid. Salin TOKEN SESI dari program Windows.')
     queue = PendingQueue(args.pending_dir)
     identity = args.pending_dir / 'receiver-id.txt'
     if not identity.exists():
@@ -147,6 +178,7 @@ def main():
     device_info = mac_device_info()
     print('Hubungkan Wi-Fi Mac ke hotspot Windows, bukan jaringan lain. Ctrl+C untuk berhenti.')
     print('RSSI awal:', rssi())
+    print(f'Menghubungkan TCP {args.server}:{args.port} ...', flush=True)
     try:
         while True:
             try:
@@ -155,7 +187,7 @@ def main():
                     serve(Wire(sock), token, 'macbook', receiver_id, args.ssid, queue, rssi,
                           device_info=device_info)
             except (OSError, EOFError, ProtocolError) as exc:
-                print(f'Koneksi: {exc}. Laporan tertunda tidak dihapus; mencoba ulang 3 detik.', flush=True)
+                print(f'Koneksi TCP {args.server}:{args.port}: {exc}. Pastikan mulai.bat berjalan, IP/port sama dan firewall mengizinkan koneksi. Mencoba ulang 3 detik.', flush=True)
                 time.sleep(3)
     except KeyboardInterrupt:
         print('\nBerhenti; laporan tertunda tetap tersimpan.')
