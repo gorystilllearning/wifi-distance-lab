@@ -9,6 +9,7 @@ let dataID = CBUUID(string: "9E410002-ABCD-4567-8123-123456789ABC")
 let resultID = CBUUID(string: "9E410003-ABCD-4567-8123-123456789ABC")
 class Receiver: NSObject, CBPeripheralManagerDelegate {
     var manager: CBPeripheralManager!
+    var status = "Memulai Bluetooth..."
     var seen = Set<UInt32>()
     var bytes: UInt64 = 0
     var first: TimeInterval? = nil
@@ -17,7 +18,8 @@ class Receiver: NSObject, CBPeripheralManagerDelegate {
     var snapshot = Data()
     override init() { super.init(); manager = CBPeripheralManager(delegate: self, queue: nil) }
     func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
-        guard peripheral.state == .poweredOn else { print("BLE state: \(peripheral.state.rawValue)"); return }
+        guard peripheral.state == .poweredOn else { status = "Bluetooth belum siap (status \(peripheral.state.rawValue))"; return }
+        status = "Menyiapkan layanan BLE..."
         peripheral.removeAllServices()
         let ctl = CBMutableCharacteristic(type: ctlID, properties: [.write], value: nil, permissions: [.writeable])
         let data = CBMutableCharacteristic(type: dataID, properties: [.writeWithoutResponse], value: nil, permissions: [.writeable])
@@ -26,10 +28,10 @@ class Receiver: NSObject, CBPeripheralManagerDelegate {
         service.characteristics = [ctl,data,result]; peripheral.add(service)
     }
     func peripheralManager(_ peripheral: CBPeripheralManager, didAdd service: CBService, error: Error?) {
-        if let error = error { print(error); return }
+        if let error = error { status = "BLE error: \(error.localizedDescription)"; return }
         peripheral.startAdvertising([CBAdvertisementDataServiceUUIDsKey:[serviceID], CBAdvertisementDataLocalNameKey:"WirelessLab"])
     }
-    func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: Error?) { print(error.map { "Advertising error: \($0)" } ?? "BLE receiver ready") }
+    func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: Error?) { status = error.map { "BLE advertising error: \($0.localizedDescription)" } ?? "BLE receiver ready" }
     func u32(_ d: Data, _ offset: Int) -> UInt32 { d.dropFirst(offset).prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) } }
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
         for r in requests {
@@ -45,7 +47,7 @@ class Receiver: NSObject, CBPeripheralManagerDelegate {
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
         if request.offset == 0 {
             let duration = first.map { last-$0 } ?? 0
-            // 20 bytes: token, unique packet count, received bytes, duration ms
+            // 16 bytes: token, unique packet count, received bytes, duration ms
             var data = Data()
             for v in [token ?? 0, UInt32(seen.count), UInt32(clamping:bytes), UInt32(clamping:Int64(duration*1000))] { var be = v.bigEndian; withUnsafeBytes(of:&be) { data.append(contentsOf:$0) } }
             snapshot=data
@@ -67,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CLLocationManagerDeleg
     private var statusLabel: NSTextField?
     private let output: URL
     private let interfaceName: String?
+    private let ownerPID: Int32?
 
     override init() {
         let args = CommandLine.arguments
@@ -77,16 +80,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CLLocationManagerDeleg
         let path = argument("--output") ?? NSHomeDirectory() + "/Library/Caches/WifiDistanceLab/rssi.json"
         output = URL(fileURLWithPath: path)
         interfaceName = argument("--interface")
+        ownerPID = argument("--owner-pid").flatMap { Int32($0) }
         super.init()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         bleReceiver = Receiver()
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 150),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 180),
                          styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        w.title = "Wi-Fi Distance Lab — RSSI"
+        w.title = "Wi-Fi + Bluetooth Distance Lab"
         let label = NSTextField(wrappingLabelWithString: "Allow Location Services to read native Wi-Fi RSSI.\nConnect to the Windows hotspot.")
-        label.frame = NSRect(x: 18, y: 18, width: 504, height: 110)
+        label.frame = NSRect(x: 18, y: 18, width: 504, height: 140)
         w.contentView?.addSubview(label)
         w.center()
         w.makeKeyAndOrderFront(nil)
@@ -106,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CLLocationManagerDeleg
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     private func sample() {
+        if let pid = ownerPID, kill(pid, 0) == -1 && errno == ESRCH { NSApplication.shared.terminate(nil); return }
         var row: [String: Any] = ["timestamp": Date().timeIntervalSince1970,
                                   "rssi_dbm": NSNull(), "ssid": "", "bssid": "", "source": "CoreWLAN"]
         var reason = ""
@@ -134,12 +139,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CLLocationManagerDeleg
             reason = "No Wi-Fi interface found"
         }
         row["reason"] = reason
+        row["ble_status"] = bleReceiver?.status ?? "Bluetooth belum siap"
         do {
             try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
             let data = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
             try data.write(to: output, options: .atomic)
             let value = row["rssi_dbm"] is NSNull ? "unavailable" : "\(row["rssi_dbm"]!) dBm"
-            statusLabel?.stringValue = "SSID: \(row["ssid"] ?? "")\nBSSID: \(row["bssid"] ?? "")\nRSSI: \(value)\n\(reason.isEmpty ? "Native CoreWLAN reading; leave this window open." : reason)"
+            statusLabel?.stringValue = "SSID: \(row["ssid"] ?? "")\nBSSID: \(row["bssid"] ?? "")\nRSSI: \(value)\nBluetooth: \(bleReceiver?.status ?? "Belum siap")\n\(reason.isEmpty ? "Native CoreWLAN reading; leave this window open." : reason)"
         } catch {
             statusLabel?.stringValue = "Cannot save RSSI: \(error.localizedDescription)"
         }
