@@ -12,13 +12,15 @@ from pathlib import Path
 from .protocol import PAYLOAD_BYTES
 from .devices import TEXT_FIELDS, NUMBER_FIELDS, clean_device_info
 
+BLE_COLUMNS = ['rssi_dbm', 'rssi_source', 'throughput_mbps', 'packet_loss_pct', 'rtt_ms', 'packets_sent', 'packets_received', 'bytes_received', 'duration_s', 'status', 'error']
+
 COLUMNS = ['test_id', 'session_id', 'timestamp_utc', 'device', 'distance_m', 'repetition',
            'status', 'report_status', 'failure_reason', 'controller_reason', 'target_bytes',
            'bytes_sent_socket', 'bytes_received', 'duration_s', 'throughput_mbps', 'transfer_complete',
            'rssi_mean_dbm', 'rssi_min_dbm', 'rssi_max_dbm', 'rssi_samples_count',
            'rssi_reason', 'rtt_mean_ms', 'rtt_min_ms', 'rtt_max_ms', 'rtt_attempts',
            'rtt_replies', 'rtt_loss_pct', 'rtt_phase', 'timeout_s', 'ssid', 'bssid',
-           'receiver_id', 'measurement_source', 'timer'] + ['device_' + k for k in TEXT_FIELDS + NUMBER_FIELDS]
+           'receiver_id', 'measurement_source', 'timer', 'wifi_packet_loss_pct', 'wifi_packet_loss_status', 'wifi_packet_loss_error', 'wifi_icmp_attempts', 'wifi_icmp_replies'] + ['ble_' + k for k in BLE_COLUMNS] + ['device_' + k for k in TEXT_FIELDS + NUMBER_FIELDS]
 
 
 def atomic_text(path, text):
@@ -59,6 +61,13 @@ def summarize(record):
     r['rtt_mean_ms'], r['rtt_min_ms'], r['rtt_max_ms'] = stats(replies)
     r['rtt_attempts'], r['rtt_replies'] = len(attempts), len(replies)
     r['rtt_loss_pct'] = 100 * (len(attempts) - len(replies)) / len(attempts) if attempts else None
+    icmp = r.get('wifi_icmp', {})
+    r['wifi_packet_loss_pct'] = icmp.get('packet_loss_pct')
+    r['wifi_packet_loss_status'] = icmp.get('status')
+    r['wifi_packet_loss_error'] = icmp.get('error')
+    r['wifi_icmp_attempts'] = icmp.get('probes_attempted')
+    r['wifi_icmp_replies'] = icmp.get('replies_received')
+    r.update({'ble_' + k: r.get('ble', {}).get(k) for k in BLE_COLUMNS})
     return r
 
 

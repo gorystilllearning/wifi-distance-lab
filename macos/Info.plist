@@ -13,4 +13,6 @@
   <key>NSLocationUsageDescription</key><string>Akses informasi Wi-Fi untuk pengukuran RSSI lokal.</string>
   <key>NSLocationAlwaysAndWhenInUseUsageDescription</key><string>Akses informasi Wi-Fi untuk pengukuran RSSI lokal.</string>
   <key>NSLocalNetworkUsageDescription</key><string>Menerima payload uji dan membalas echo dari Windows pada jaringan lokal.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>Pengukuran performa BLE lokal.</string>
+  <key>NSBluetoothPeripheralUsageDescription</key><string>Pengukuran performa BLE lokal.</string>
 </dict></plist>
