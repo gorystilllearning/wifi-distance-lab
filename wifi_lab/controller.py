@@ -253,9 +253,13 @@ def main():
     parser.add_argument('--rtt-timeout', type=positive_float, default=1)
     parser.add_argument('--report-timeout', type=positive_float, default=10)
     parser.add_argument('--connect-timeout', type=positive_float, default=15)
-    parser.add_argument('--repetitions', type=int, choices=[1, 3], default=3)
+    parser.add_argument('--repetitions', type=int, choices=[1], default=1)
+    parser.add_argument('--ble-bytes', type=int, default=10_000_000)
+    parser.add_argument('--ble-timeout', type=int, default=1800)
     parser.add_argument('--resume', type=Path, help='Folder hasil sesi lama untuk sinkronisasi laporan tertunda')
     args = parser.parse_args()
+    if not 0 < args.ble_bytes <= 100_000_000 or not 0 < args.ble_timeout <= 7200:
+        parser.error('BLE size/timeout outside supported range')
     import json
     if args.resume:
         directory = args.resume
@@ -326,7 +330,16 @@ def main():
                                 continue
                             previous = [r.get('repetition', 0) for r in store.records.values()
                                         if r['device'] == peer['device'] and r.get('distance_m') == failed_distance]
-                            lost = controller.record_unreachable(peer, failed_distance, max(previous, default=0) + 1, args.timeout)
+                            if previous:
+                                print('Jarak sudah tercatat.'); continue
+                            lost = controller.record_unreachable(peer, failed_distance, 1, args.timeout)
+                            if peer['device'] == 'macbook':
+                                from .ble import measure
+                                import threading
+                                ready, wifi_ready = threading.Event(), threading.Event()
+                                wifi_ready.set()
+                                from .icmp import probe
+                                store.update(lost['test_id'], {'ble': measure(ready, wifi_ready, args.ble_bytes, args.ble_timeout), 'wifi_icmp': probe(peer.get('device_info', {}).get('ip_address', ''))})
                             print(f'Gagal koneksi dicatat: {lost["test_id"]}; byte/RSSI/throughput tidak diketahui.')
                         continue
                 text = input('\nJarak meter bulat >=1; p=ekspor grafik; r=hubungkan ulang/ganti target; q=keluar: ').strip().lower()
@@ -348,11 +361,30 @@ def main():
                     continue
                 previous = [r.get('repetition', 0) for r in store.records.values()
                             if r['device'] == peer['device'] and r.get('distance_m') == distance]
-                first = max(previous, default=0) + 1
-                for repetition in range(first, first + args.repetitions):
-                    print(f'\n{peer["device"]}: {distance} m, pengulangan {repetition}; RTT lalu payload 10 MB...')
-                    r = controller.run_trial(wire, peer, distance, repetition, args.timeout,
-                                             progress=lambda n: print(f'  Dikirim ke socket: {n:,}/{PAYLOAD_BYTES:,} byte'))
+                if previous:
+                    print('Jarak ini sudah tercatat; satu sesi per meter.')
+                    continue
+                for repetition in (1,):
+                    print(f'\n{peer["device"]}: {distance} m; Wi-Fi dan BLE...')
+                    if peer['device'] == 'macbook':
+                        from .ble import measure
+                        from .icmp import probe
+                        from concurrent.futures import ThreadPoolExecutor
+                        import threading
+                        ready, wifi_ready = threading.Event(), threading.Event()
+                        with ThreadPoolExecutor(max_workers=2) as pool:
+                            future = pool.submit(measure, ready, wifi_ready, args.ble_bytes, args.ble_timeout)
+                            ready.wait(45)
+                            wifi_ready.set()
+                            icmp_future = pool.submit(probe, peer.get('device_info', {}).get('ip_address', ''))
+                            r = controller.run_trial(wire, peer, distance, repetition, args.timeout,
+                                                     progress=lambda n: print(f'  Wi-Fi: {n:,}/{PAYLOAD_BYTES:,} byte'))
+                            print('Menunggu hasil BLE...')
+                            ble_result = future.result()
+                        r = store.update(r['test_id'], {'ble': ble_result, 'wifi_icmp': icmp_future.result()})
+                        print('BLE:', ble_result)
+                    else:
+                        r = controller.run_trial(wire, peer, distance, repetition, args.timeout)
                     def show(value, unit):
                         return 'tidak tersedia' if value is None else f'{value:.3f} {unit}'
                     print(f'ID: {r["test_id"]}\nStatus: {r["status"]}; laporan: {r["report_status"]}')
@@ -365,7 +397,7 @@ def main():
                             r.get('controller_reason', '').startswith('TimeoutError:')):
                         refresh_plots(directory)
                     if r['status'] != 'success':
-                        print('Hasil gagal tetap disimpan. Sambungkan ulang; masukkan jarak sama untuk mencoba ulang.')
+                        print('Hasil gagal tetap disimpan. Sambungkan ulang untuk jarak berikutnya.')
                         conn.close()
                         conn = None
                         break
